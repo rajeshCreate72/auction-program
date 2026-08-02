@@ -8,6 +8,7 @@ use solana_program::{
     program::{invoke, invoke_signed},
     program_error::ProgramError,
     pubkey::Pubkey,
+    rent::Rent,
     system_instruction,
     sysvar::Sysvar,
 };
@@ -39,21 +40,61 @@ fn create_auction(
     let creator = next_account_info(account_iter)?;
     let auction_state = next_account_info(account_iter)?;
     let escrow = next_account_info(account_iter)?;
+    let system_program_account = next_account_info(account_iter)?;
 
     if !creator.is_signer {
         return Err(ProgramError::MissingRequiredSignature);
     }
 
-    if auction_state.owner != program_id {
-        return Err(ProgramError::InvalidAccountOwner);
+    if auction_state.lamports() > 0 {
+        return Err(ProgramError::AccountAlreadyInitialized);
     }
 
-    if escrow.owner != program_id {
-        return Err(ProgramError::InvalidAccountOwner);
+    if escrow.lamports() > 0 {
+        return Err(ProgramError::AccountAlreadyInitialized);
     }
 
-    let (expected_pda, _bump) =
+    let (expected_pda, bump_auction_state) =
         Pubkey::find_program_address(&[b"auction", creator.key.as_ref()], program_id);
+
+    let (expected_pda_escrow, bump_escrow) =
+        Pubkey::find_program_address(&[b"escrow", creator.key.as_ref()], program_id);
+
+    let instruction_to_create_auction_state_account = system_instruction::create_account(
+        &creator.key,
+        &expected_pda,
+        Rent::get()?.minimum_balance(88),
+        88,
+        program_id,
+    );
+
+    let instruction_to_create_escrow_account = system_instruction::create_account(
+        &creator.key,
+        &expected_pda_escrow,
+        Rent::get()?.minimum_balance(0),
+        0,
+        program_id,
+    );
+
+    invoke_signed(
+        &instruction_to_create_auction_state_account,
+        &[
+            creator.clone(),
+            auction_state.clone(),
+            system_program_account.clone(),
+        ],
+        &[&[b"auction", creator.key.as_ref(), &[bump_auction_state]]],
+    )?;
+
+    invoke_signed(
+        &instruction_to_create_escrow_account,
+        &[
+            creator.clone(),
+            escrow.clone(),
+            system_program_account.clone(),
+        ],
+        &[&[b"escrow", creator.key.as_ref(), &[bump_escrow]]],
+    )?;
 
     if auction_state.key != &expected_pda {
         return Err(ProgramError::InvalidAccountData);
